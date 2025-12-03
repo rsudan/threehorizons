@@ -1,1 +1,1915 @@
+import React, { useState, useCallback, useRef, useEffect } from 'react';
 
+// --- UTILS: DYNAMIC SCRIPT LOADER (Adapted for Browser Environment) ---
+const loadScript = (src) => {
+  return new Promise((resolve, reject) => {
+    if (document.querySelector(`script[src="${src}"]`)) {
+      resolve();
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = src;
+    script.onload = resolve;
+    script.onerror = reject;
+    document.head.appendChild(script);
+  });
+};
+
+// =============================================================================
+// DEFAULT CONFIGURATION & PROMPTS
+// =============================================================================
+
+const DEFAULT_CONFIG = {
+  // Updated to Gemini 2.5 Flash as requested
+  MODEL: 'gemini-2.5-flash-preview-09-2025',
+  TEMPERATURE: 0.7,
+  MAX_OUTPUT_TOKENS: 8192,
+  MAX_RETRIES: 2,
+  RETRY_DELAY_MS: 3000,
+  USE_GOOGLE_SEARCH: true,
+};
+
+const DEFAULT_PROMPTS = {
+  // Phase 1: Extract and understand the program
+  EXTRACTION: `You are a senior development finance analyst. Extract key information from this World Bank program document.
+
+OUTPUT FORMAT: Return ONLY a JSON object with this exact structure (no markdown, no explanation):
+
+{
+  "program_profile": {
+    "name": "Program name",
+    "project_id": "P###### or null if not found",
+    "country": "Country name",
+    "region": "World Bank region (e.g., Africa, South Asia)",
+    "sector": "Primary sector",
+    "subsectors": ["Subsector 1", "Subsector 2"],
+    "financing_amount_usd": 0,
+    "financing_instrument": "IPF/PforR/DPF/other",
+    "implementation_period": "FY## - FY##",
+    "implementing_agency": "Lead agency name",
+    "development_objective": "PDO verbatim from document"
+  },
+  "components": [
+    {
+      "name": "Component name",
+      "allocation_usd": 0,
+      "description": "Brief description",
+      "key_activities": ["Activity 1", "Activity 2"]
+    }
+  ],
+  "theory_of_change": "2-3 sentence summary of how the program expects to achieve its objectives",
+  "key_innovations": ["Innovation or reform 1", "Innovation or reform 2"],
+  "exclusions": [
+    {
+      "item": "What is excluded",
+      "rationale": "Why excluded per document"
+    }
+  ],
+  "assumptions": ["Key assumption 1", "Key assumption 2"],
+  "results_framework": {
+    "pdo_indicators": ["Indicator 1", "Indicator 2"],
+    "intermediate_indicators": ["Indicator 1", "Indicator 2"]
+  }
+}
+
+DOCUMENT:
+`,
+
+  // Phase 2: Horizon 1 - Pressure Points Analysis
+  H1_ANALYSIS: `You are a senior strategic foresight analyst. Based on the program profile provided, identify strategic pressure points where the program's assumptions may be losing fit with reality.
+
+TASK: Identify 3-5 strategic pressure points. For each, you MUST search for current evidence.
+
+SEARCH REQUIREMENTS:
+- Search for "[sector] [country] challenges 2024" 
+- Search for "[sector] [region] trends"
+- Search for "World Bank [sector] evaluation results"
+- Search for comparable program outcomes
+
+For each pressure point, provide:
+1. What the program assumes or does
+2. Evidence that this assumption is under stress (with specific data from search)
+3. Severity: Critical (threatens objectives), Significant (reduces effectiveness), or Moderate (manageable)
+
+OUTPUT FORMAT: Return ONLY a JSON object (no markdown):
+
+{
+  "overall_assessment": "2-3 sentence summary of H1 strategic fit",
+  "pressure_points": [
+    {
+      "id": "H1.1",
+      "title": "Descriptive title",
+      "category": "Sectoral/Institutional/Policy/Financial/Social",
+      "current_approach": "What the program does or assumes",
+      "strategic_misfit": "Why this is under pressure",
+      "evidence": [
+        {
+          "finding": "Specific data point",
+          "source": "Source name",
+          "year": 2024
+        }
+      ],
+      "comparable_case": {
+        "description": "What happened in similar program",
+        "outcome": "Result",
+        "source": "Citation"
+      },
+      "severity": "Critical/Significant/Moderate",
+      "severity_rationale": "Why this rating"
+    }
+  ]
+}
+
+PROGRAM PROFILE:
+`,
+
+  // Phase 3: Horizon 2 - Innovation Analysis
+  H2_ANALYSIS: `You are a senior strategic foresight analyst specializing in development innovation.
+
+TASK: Analyze the innovations in this program using the H2+/H2- framework:
+- H2+ (Transformative): Changes system logic, enables new actors, challenges core assumptions
+- H2- (Preservative): Optimizes existing systems without transforming them
+
+Most innovations are H2-. Be honest in your classification.
+
+SEARCH REQUIREMENTS:
+- Search for each innovation + "developing countries results"
+- Search for "[sector] digital transformation [region]"
+- Search for frontier innovations in this sector
+
+OUTPUT FORMAT: Return ONLY a JSON object (no markdown):
+
+{
+  "overall_assessment": "Summary of innovation portfolio balance",
+  "innovations": [
+    {
+      "id": "H2.1",
+      "title": "Innovation name",
+      "description": "What it is",
+      "classification": "H2+",
+      "classification_rationale": "Why this classification - be specific",
+      "comparable_evidence": {
+        "case": "Where similar approach implemented",
+        "results": "Outcomes with data",
+        "source": "Citation"
+      },
+      "transformative_potential": "What this could enable (for H2+)",
+      "conditions_for_success": "What must hold",
+      "degradation_risk": "What could make this merely optimize (for H2+)"
+    }
+  ],
+  "h2_minus_innovations": [
+    {
+      "id": "H2.3",
+      "title": "Innovation name",
+      "description": "What it is",
+      "classification": "H2-",
+      "classification_rationale": "Why this optimizes rather than transforms",
+      "value": "What benefits it still provides",
+      "upgrade_pathway": "What would make this H2+"
+    }
+  ],
+  "missing_innovations": [
+    {
+      "id": "H2.M1",
+      "title": "Missing innovation",
+      "description": "What is missing",
+      "where_implemented": "Programs/countries using this",
+      "results": "Outcomes achieved",
+      "relevance": "Why this would help this program",
+      "integration_cost_usd": 0,
+      "source": "Citation"
+    }
+  ]
+}
+
+PROGRAM PROFILE AND INNOVATIONS:
+`,
+
+  // Phase 4: Horizon 3 - Future Vision
+  H3_ANALYSIS: `You are a senior strategic foresight analyst. Develop a Horizon 3 vision for this sector.
+
+H3 is NOT incrementally better - it's a qualitatively different system operating on different logic.
+
+TASK:
+1. Describe a transformed 2040-2050 system (different logic, not just better metrics)
+2. Find 3-5 real "pockets of the future" - initiatives operating TODAY that demonstrate H3 values
+3. Identify positioning opportunities (funds, partnerships, policy windows)
+
+SEARCH REQUIREMENTS:
+- Search for "[sector] transformation success story"
+- Search for "innovative [sector] model" 
+- Search for "[sector] 2050 vision"
+- Search for climate/innovation funds relevant to this sector
+
+OUTPUT FORMAT: Return ONLY a JSON object (no markdown):
+
+{
+  "vision_narrative": "300-400 word description of the transformed 2040-2050 system. Focus on changed system logic, not better metrics. How do institutions function differently? What outcomes are achievable that aren't today?",
+  "key_characteristics": ["Characteristic 1", "Characteristic 2", "Characteristic 3"],
+  "pockets_of_future": [
+    {
+      "id": "H3.P1",
+      "name": "Initiative name (must be real)",
+      "location": "Country/city",
+      "description": "What it is",
+      "h3_values": "What makes it qualitatively different",
+      "scale": "Current size",
+      "results": "Outcomes achieved",
+      "source": "Citation"
+    }
+  ],
+  "positioning_opportunities": [
+    {
+      "type": "Financing/Partnership/Knowledge/Policy",
+      "title": "Opportunity name",
+      "description": "What it offers",
+      "value": "Benefits",
+      "action_required": "What program should do",
+      "source": "Citation"
+    }
+  ],
+  "capabilities_needed": [
+    {
+      "capability": "What's needed",
+      "current_gap": "Where program is now",
+      "development_pathway": "How to build this"
+    }
+  ]
+}
+
+PROGRAM PROFILE AND CONTEXT:
+`,
+
+  // Phase 5: Recommendations
+  RECOMMENDATIONS: `You are a senior strategy consultant. Generate actionable recommendations based on the Three Horizons analysis.
+
+DISTRIBUTION:
+- 3-4 H1 recommendations (defend current approach, address pressure points)
+- 4-6 H2 recommendations (strengthen H2+, upgrade H2-, add missing innovations)  
+- 3-4 H3 recommendations (position for transformation)
+
+Each recommendation MUST pass the "Monday morning test" - could someone start implementing it next week?
+
+SEARCH REQUIREMENTS:
+- Search for comparable interventions and their costs
+- Search for implementation partners in this region
+
+OUTPUT FORMAT: Return ONLY a JSON object (no markdown):
+
+{
+  "h1_recommendations": [
+    {
+      "id": "R-H1.1",
+      "title": "Action-oriented title",
+      "action": "Specific concrete action with scope",
+      "addresses": "H1.X - which pressure point",
+      "rationale": "Why this helps",
+      "evidence": {
+        "comparable": "Similar intervention elsewhere",
+        "results": "Outcomes",
+        "source": "Citation"
+      },
+      "responsible_party": "Who implements",
+      "timeline": "Year X-Y",
+      "cost_usd": 0,
+      "funding_source": "Where money comes from",
+      "success_indicator": "Measurable outcome with target",
+      "risk": "Key risk",
+      "mitigation": "How to address"
+    }
+  ],
+  "h2_recommendations": [],
+  "h3_recommendations": []
+}
+
+ANALYSIS CONTEXT:
+`,
+
+  // Phase 6: Synthesis
+  SYNTHESIS: `You are a senior strategy consultant. Synthesize the Three Horizons analysis into an executive summary and implementation roadmap.
+
+OUTPUT FORMAT: Return ONLY a JSON object (no markdown):
+
+{
+  "executive_summary": {
+    "strategic_synthesis": "3-4 paragraph synthesis of the core strategic tension, key findings across horizons, and overall assessment",
+    "critical_vulnerabilities": [
+      {
+        "vulnerability": "Description",
+        "evidence": "Key data point"
+      }
+    ],
+    "priority_actions": [
+      {
+        "action": "Top recommendation",
+        "rationale": "Why urgent",
+        "cost_usd": 0,
+        "timeline": "When"
+      }
+    ]
+  },
+  "implementation_roadmap": {
+    "resource_allocation": {
+      "h1_total_usd": 0,
+      "h1_percentage": 0,
+      "h2_total_usd": 0,
+      "h2_percentage": 0,
+      "h3_total_usd": 0,
+      "h3_percentage": 0,
+      "alignment_note": "How this compares to 70-20-10 principle"
+    },
+    "sequencing": {
+      "year_1_2": [{"id": "R-XX.X", "title": "Title", "rationale": "Why now"}],
+      "year_2_4": [],
+      "year_4_plus": []
+    },
+    "dependencies": [
+      {
+        "recommendation": "R-XX.X",
+        "depends_on": "R-XX.X",
+        "reason": "Why"
+      }
+    ]
+  },
+  "conclusion": {
+    "strategic_imperative": "Single most important message for decision-makers",
+    "next_steps": ["Action 1", "Action 2", "Action 3"]
+  }
+}
+
+FULL ANALYSIS:
+`
+};
+
+// =============================================================================
+// GEMINI API FUNCTIONS
+// =============================================================================
+
+async function callGemini(prompt, apiKey, useSearch = true) {
+  if (!apiKey) {
+    throw new Error('API key is missing.');
+  }
+
+  const requestBody = {
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: {
+      temperature: DEFAULT_CONFIG.TEMPERATURE,
+      maxOutputTokens: DEFAULT_CONFIG.MAX_OUTPUT_TOKENS,
+    },
+  };
+
+  // Add Google Search tool if enabled
+  if (useSearch && DEFAULT_CONFIG.USE_GOOGLE_SEARCH) {
+    requestBody.tools = [{ googleSearch: {} }];
+  }
+
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${DEFAULT_CONFIG.MODEL}:generateContent?key=${apiKey}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(requestBody),
+    }
+  );
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.error?.message || `API error: ${response.status}`);
+  }
+
+  const data = await response.json();
+  const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+
+  if (!text) {
+    throw new Error('No response text from Gemini');
+  }
+
+  return text;
+}
+
+async function callGeminiWithRetry(prompt, apiKey, useSearch = true, maxRetries = DEFAULT_CONFIG.MAX_RETRIES) {
+  let lastError;
+  
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await callGemini(prompt, apiKey, useSearch);
+    } catch (error) {
+      lastError = error;
+      
+      if (attempt < maxRetries) {
+        await new Promise(r => setTimeout(r, DEFAULT_CONFIG.RETRY_DELAY_MS * (attempt + 1)));
+      }
+    }
+  }
+  
+  throw lastError;
+}
+
+// =============================================================================
+// JSON PARSING
+// =============================================================================
+
+function parseJSON(text) {
+  // Remove markdown code fences
+  let cleaned = text.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
+  
+  // Find JSON boundaries
+  const startIndex = cleaned.indexOf('{');
+  const endIndex = cleaned.lastIndexOf('}');
+  
+  if (startIndex === -1 || endIndex === -1) {
+    throw new Error('No JSON object found in response');
+  }
+  
+  cleaned = cleaned.substring(startIndex, endIndex + 1);
+  
+  // Fix common issues
+  cleaned = cleaned.replace(/,(\s*[\]}])/g, '$1'); // trailing commas
+  cleaned = cleaned.replace(/\n/g, ' '); // newlines in strings
+  
+  try {
+    return JSON.parse(cleaned);
+  } catch (e) {
+    throw new Error(`JSON parse error: ${e.message}`);
+  }
+}
+
+async function callGeminiForJSON(prompt, apiKey, useSearch = true) {
+  const text = await callGeminiWithRetry(prompt, apiKey, useSearch);
+  
+  try {
+    return parseJSON(text);
+  } catch (parseError) {
+    // Try to repair
+    const repairPrompt = `The following JSON is invalid. Fix it and return ONLY the corrected JSON object with no other text:
+
+Error: ${parseError.message}
+
+Invalid JSON:
+${text.substring(0, 10000)}`;
+    
+    const repaired = await callGeminiWithRetry(repairPrompt, apiKey, false);
+    return parseJSON(repaired);
+  }
+}
+
+// =============================================================================
+// MULTI-PHASE ANALYSIS
+// =============================================================================
+
+async function runMultiPhaseAnalysis(documentText, config, onProgress) {
+  const { apiKey, prompts } = config;
+  const results = {};
+  
+  // Phase 1: Extract program information
+  onProgress('Phase 1/6: Extracting program information...');
+  results.extraction = await callGeminiForJSON(
+    prompts.EXTRACTION + documentText.substring(0, 80000),
+    apiKey,
+    false // No search needed for extraction
+  );
+  
+  // Build context for subsequent phases
+  const programContext = JSON.stringify(results.extraction, null, 2);
+  
+  // Phase 2: H1 Pressure Points
+  onProgress('Phase 2/6: Analyzing Horizon 1 pressure points (searching for evidence)...');
+  results.h1 = await callGeminiForJSON(
+    prompts.H1_ANALYSIS + programContext,
+    apiKey,
+    true // Use search
+  );
+  
+  // Phase 3: H2 Innovation Analysis
+  onProgress('Phase 3/6: Classifying Horizon 2 innovations (searching for comparables)...');
+  const h2Context = programContext + '\n\nINNOVATIONS TO ANALYZE:\n' + 
+    JSON.stringify(results.extraction.key_innovations || []);
+  results.h2 = await callGeminiForJSON(
+    prompts.H2_ANALYSIS + h2Context,
+    apiKey,
+    true
+  );
+  
+  // Phase 4: H3 Future Vision
+  onProgress('Phase 4/6: Developing Horizon 3 vision (searching for pockets of future)...');
+  results.h3 = await callGeminiForJSON(
+    prompts.H3_ANALYSIS + programContext,
+    apiKey,
+    true
+  );
+  
+  // Phase 5: Recommendations
+  onProgress('Phase 5/6: Generating recommendations...');
+  const analysisContext = JSON.stringify({
+    program: results.extraction,
+    h1_analysis: results.h1,
+    h2_analysis: results.h2,
+    h3_analysis: results.h3,
+  }, null, 2);
+  results.recommendations = await callGeminiForJSON(
+    prompts.RECOMMENDATIONS + analysisContext,
+    apiKey,
+    true
+  );
+  
+  // Phase 6: Synthesis
+  onProgress('Phase 6/6: Synthesizing final report...');
+  const fullContext = JSON.stringify({
+    ...results,
+    all_recommendations: [
+      ...(results.recommendations.h1_recommendations || []),
+      ...(results.recommendations.h2_recommendations || []),
+      ...(results.recommendations.h3_recommendations || []),
+    ]
+  }, null, 2);
+  results.synthesis = await callGeminiForJSON(
+    prompts.SYNTHESIS + fullContext,
+    apiKey,
+    false
+  );
+  
+  // Assemble final output
+  onProgress('Assembling final analysis...');
+  return assembleAnalysis(results);
+}
+
+function assembleAnalysis(results) {
+  const allRecs = [
+    ...(results.recommendations.h1_recommendations || []),
+    ...(results.recommendations.h2_recommendations || []),
+    ...(results.recommendations.h3_recommendations || []),
+  ];
+  
+  return {
+    metadata: {
+      analysis_date: new Date().toISOString().split('T')[0],
+      document_title: results.extraction.program_profile?.name || 'Program Document',
+      phases_completed: 6,
+    },
+    program_profile: results.extraction.program_profile,
+    scope_analysis: {
+      theory_of_change: results.extraction.theory_of_change,
+      components: results.extraction.components,
+      exclusions: results.extraction.exclusions,
+      assumptions: results.extraction.assumptions?.map(a => ({
+        assumption: a,
+        vulnerability: 'See H1 analysis for related pressure points'
+      })),
+      results_framework: results.extraction.results_framework,
+    },
+    executive_summary: results.synthesis.executive_summary,
+    h1_analysis: {
+      title: 'Horizon 1: Current System Under Pressure',
+      ...results.h1,
+    },
+    h2_analysis: {
+      title: 'Horizon 2: Innovation and Transition',
+      overall_assessment: results.h2.overall_assessment,
+      program_innovations: results.h2.innovations?.filter(i => i.classification === 'H2+') || [],
+      h2_minus_innovations: results.h2.h2_minus_innovations || results.h2.innovations?.filter(i => i.classification === 'H2-') || [],
+      missing_innovations: results.h2.missing_innovations || [],
+    },
+    h3_analysis: {
+      title: 'Horizon 3: Transformed Future',
+      vision_narrative: results.h3.vision_narrative,
+      key_characteristics: results.h3.key_characteristics,
+      pockets_of_future: results.h3.pockets_of_future,
+      positioning_opportunities: results.h3.positioning_opportunities,
+      capabilities_for_h3: results.h3.capabilities_needed,
+    },
+    recommendations: results.recommendations,
+    implementation_roadmap: {
+      ...results.synthesis.implementation_roadmap,
+      summary_table: allRecs.map(r => ({
+        id: r.id,
+        title: r.title,
+        horizon: r.id?.includes('H1') ? 'H1' : r.id?.includes('H2') ? 'H2' : 'H3',
+        timeline: r.timeline,
+        cost_usd: r.cost_usd,
+        responsible_party: r.responsible_party,
+        success_indicator: r.success_indicator,
+      })),
+    },
+    conclusion: results.synthesis.conclusion,
+  };
+}
+
+// =============================================================================
+// PDF EXTRACTION
+// =============================================================================
+
+async function extractTextFromPDF(file) {
+  // Ensure PDF.js is loaded
+  await loadScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js');
+  const pdfjsLib = window.pdfjsLib;
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+  const arrayBuffer = await file.arrayBuffer();
+  const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+  
+  let fullText = '';
+  
+  for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+    const page = await pdf.getPage(pageNum);
+    const textContent = await page.getTextContent();
+    const pageText = textContent.items.map(item => item.str).join(' ');
+    fullText += `\n--- Page ${pageNum} ---\n${pageText}`;
+  }
+  
+  return fullText.trim();
+}
+
+// =============================================================================
+// UI COMPONENTS
+// =============================================================================
+
+function ThreeHorizonsGraph() {
+  return (
+    <div className="w-full bg-white rounded-xl shadow-sm border border-gray-200 p-6">
+      {/* Updated viewBox to include negative Y to prevent clipping of top elements */}
+      <div className="relative w-full h-64 md:h-80">
+        <svg className="w-full h-full" viewBox="0 -30 600 350" preserveAspectRatio="xMidYMid meet">
+          {/* Axes */}
+          <line x1="40" y1="260" x2="580" y2="260" stroke="#4B5563" strokeWidth="2" markerEnd="url(#arrow)" />
+          <line x1="40" y1="260" x2="40" y2="20" stroke="#4B5563" strokeWidth="2" markerEnd="url(#arrow)" />
+          
+          <defs>
+            <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
+              <path d="M0,0 L0,6 L9,3 z" fill="#4B5563" />
+            </marker>
+          </defs>
+
+          {/* Labels */}
+          <text x="580" y="290" textAnchor="end" className="text-sm fill-gray-600">Time</text>
+          <text x="30" y="0" textAnchor="middle" className="text-sm fill-gray-600" writingMode="tb">Pattern</text>
+
+          {/* Horizon 1 Curve (Red) - Dominant then declining */}
+          <path 
+            d="M 40,60 C 200,60 300,200 580,240" 
+            fill="none" 
+            stroke="#DC2626" 
+            strokeWidth="4" 
+          />
+          <text x="60" y="80" className="text-sm font-bold fill-red-600">Horizon 1</text>
+
+          {/* Horizon 2 Curve (Blue) - Rising then transition */}
+          <path 
+            d="M 40,240 C 200,220 300,50 580,200" 
+            fill="none" 
+            stroke="#2563EB" 
+            strokeWidth="4" 
+          />
+           <text x="140" y="190" className="text-sm font-bold fill-blue-600">Horizon 2</text>
+
+          {/* Horizon 3 Curve (Green) - Emerging then dominant */}
+          <path 
+            d="M 40,250 C 250,250 400,200 580,50" 
+            fill="none" 
+            stroke="#16A34A" 
+            strokeWidth="4" 
+          />
+           <text x="480" y="60" className="text-sm font-bold fill-green-600">Horizon 3</text>
+        </svg>
+      </div>
+    </div>
+  );
+}
+
+function FileUpload({ onFileSelect, disabled }) {
+  const fileInputRef = useRef(null);
+  const [dragActive, setDragActive] = useState(false);
+  
+  const handleDrag = useCallback((e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(e.type === 'dragenter' || e.type === 'dragover');
+  }, []);
+  
+  const handleDrop = useCallback((e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(false);
+    if (!disabled && e.dataTransfer?.files?.[0]?.type === 'application/pdf') {
+      onFileSelect(e.dataTransfer.files[0]);
+    }
+  }, [disabled, onFileSelect]);
+  
+  return (
+    <div
+      className={`
+        relative border-2 border-dashed rounded-xl p-12 text-center transition-all
+        ${dragActive ? 'border-blue-500 bg-blue-50' : 'border-gray-300 hover:border-gray-400'}
+        ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}
+      `}
+      onDragEnter={handleDrag}
+      onDragLeave={handleDrag}
+      onDragOver={handleDrag}
+      onDrop={handleDrop}
+      onClick={() => !disabled && fileInputRef.current?.click()}
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".pdf"
+        onChange={(e) => e.target.files?.[0] && onFileSelect(e.target.files[0])}
+        disabled={disabled}
+        className="hidden"
+      />
+      
+      <div className="text-6xl mb-4">📄</div>
+      <p className="text-lg text-gray-700">
+        <span className="font-semibold text-blue-600">Upload a PDF</span> or drag and drop
+      </p>
+      <p className="mt-2 text-sm text-gray-500">
+        World Bank PAD, PforR Program Paper, or similar program document
+      </p>
+    </div>
+  );
+}
+
+function SettingsModal({ isOpen, onClose, apiKey, setApiKey, prompts, setPrompts, onResetPrompts }) {
+  const [activeTab, setActiveTab] = useState('general');
+  const [testStatus, setTestStatus] = useState('idle'); // idle, testing, success, error
+  const [activePromptKey, setActivePromptKey] = useState('EXTRACTION');
+
+  if (!isOpen) return null;
+
+  const handleTestKey = async () => {
+    setTestStatus('testing');
+    try {
+      await callGemini("Hello", apiKey, false);
+      setTestStatus('success');
+      setTimeout(() => setTestStatus('idle'), 3000);
+    } catch (e) {
+      setTestStatus('error');
+    }
+  };
+
+  const handleSavePrompt = (key, value) => {
+    setPrompts(prev => ({ ...prev, [key]: value }));
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-4xl max-h-[90vh] flex flex-col">
+        {/* Header */}
+        <div className="flex items-center justify-between p-6 border-b border-gray-100">
+          <h2 className="text-xl font-bold text-gray-900">Settings</h2>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-xl">&times;</button>
+        </div>
+
+        {/* Tabs */}
+        <div className="flex border-b border-gray-100 px-6">
+          <button
+            onClick={() => setActiveTab('general')}
+            className={`py-3 px-4 text-sm font-medium border-b-2 transition-colors ${
+              activeTab === 'general' ? 'border-blue-600 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700'
+            }`}
+          >
+            General & API Key
+          </button>
+          <button
+            onClick={() => setActiveTab('prompts')}
+            className={`py-3 px-4 text-sm font-medium border-b-2 transition-colors ${
+              activeTab === 'prompts' ? 'border-blue-600 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700'
+            }`}
+          >
+            Prompt Management
+          </button>
+        </div>
+
+        {/* Content */}
+        <div className="flex-1 overflow-y-auto p-6">
+          {activeTab === 'general' && (
+            <div className="space-y-6 max-w-lg">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Gemini API Key</label>
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder="Enter your API key..."
+                    className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  />
+                  <button
+                    onClick={handleTestKey}
+                    disabled={!apiKey || testStatus === 'testing'}
+                    className={`px-4 py-2 rounded-lg font-medium text-sm transition-colors ${
+                      testStatus === 'success' ? 'bg-green-100 text-green-700' :
+                      testStatus === 'error' ? 'bg-red-100 text-red-700' :
+                      'bg-blue-600 text-white hover:bg-blue-700'
+                    }`}
+                  >
+                    {testStatus === 'testing' ? 'Testing...' : 
+                     testStatus === 'success' ? 'Valid!' : 
+                     testStatus === 'error' ? 'Invalid' : 'Test Key'}
+                  </button>
+                </div>
+                <p className="mt-2 text-xs text-gray-500">
+                  Your key is stored locally in your browser and never sent to our servers.
+                  Get a key from <a href="https://aistudio.google.com/app/apikey" target="_blank" className="text-blue-600 hover:underline">Google AI Studio</a>.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'prompts' && (
+            <div className="h-full flex flex-col">
+               <div className="flex items-center justify-between mb-4">
+                 <div className="flex gap-2 items-center">
+                    <select 
+                      value={activePromptKey}
+                      onChange={(e) => setActivePromptKey(e.target.value)}
+                      className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+                    >
+                      {Object.keys(prompts).map(key => (
+                        <option key={key} value={key}>{key.replace(/_/g, ' ')}</option>
+                      ))}
+                    </select>
+                    <span className="text-sm text-gray-500">Select a phase to edit its system prompt.</span>
+                 </div>
+                 <button 
+                   onClick={onResetPrompts}
+                   className="text-xs text-red-600 hover:text-red-800 underline"
+                 >
+                   Reset All to Defaults
+                 </button>
+               </div>
+               
+               <textarea
+                 value={prompts[activePromptKey]}
+                 onChange={(e) => handleSavePrompt(activePromptKey, e.target.value)}
+                 className="flex-1 w-full h-96 p-4 font-mono text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 resize-none bg-gray-50"
+                 spellCheck="false"
+               />
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="p-6 border-t border-gray-100 flex justify-end">
+          <button 
+            onClick={onClose}
+            className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-800 rounded-lg font-medium transition-colors"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ProgressBar({ phase, total, message }) {
+  const percentage = (phase / total) * 100;
+  
+  return (
+    <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
+      <div className="flex items-center justify-between mb-2">
+        <span className="text-sm font-medium text-gray-700">Analysis Progress</span>
+        <span className="text-sm text-gray-500">{phase}/{total} phases</span>
+      </div>
+      <div className="w-full bg-gray-200 rounded-full h-3 mb-3">
+        <div 
+          className="bg-blue-600 h-3 rounded-full transition-all duration-500"
+          style={{ width: `${percentage}%` }}
+        />
+      </div>
+      <p className="text-sm text-gray-600">{message}</p>
+    </div>
+  );
+}
+
+function Badge({ children, color = 'gray' }) {
+  const colors = {
+    gray: 'bg-gray-100 text-gray-700',
+    red: 'bg-red-100 text-red-700',
+    orange: 'bg-orange-100 text-orange-700',
+    yellow: 'bg-yellow-100 text-yellow-700',
+    green: 'bg-green-100 text-green-700',
+    blue: 'bg-blue-100 text-blue-700',
+    purple: 'bg-purple-100 text-purple-700',
+  };
+  
+  return (
+    <span className={`px-2.5 py-1 text-xs font-medium rounded-full ${colors[color]}`}>
+      {children}
+    </span>
+  );
+}
+
+function Card({ children, className = '' }) {
+  return (
+    <div className={`bg-white rounded-xl shadow-sm border border-gray-200 p-5 ${className}`}>
+      {children}
+    </div>
+  );
+}
+
+function Accordion({ title, badge, defaultOpen = false, children }) {
+  const [isOpen, setIsOpen] = useState(defaultOpen);
+  
+  return (
+    <div className="border border-gray-200 rounded-xl overflow-hidden">
+      <button
+        onClick={() => setIsOpen(!isOpen)}
+        className="w-full px-5 py-4 bg-gray-50 hover:bg-gray-100 flex items-center justify-between text-left transition-colors"
+      >
+        <div className="flex items-center gap-3">
+          <span className="font-semibold text-gray-900">{title}</span>
+          {badge && <Badge color="blue">{badge}</Badge>}
+        </div>
+        <svg
+          className={`w-5 h-5 text-gray-500 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+          fill="none" viewBox="0 0 24 24" stroke="currentColor"
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+        </svg>
+      </button>
+      {isOpen && <div className="p-5 border-t border-gray-200">{children}</div>}
+    </div>
+  );
+}
+
+function PressurePointCard({ point }) {
+  const severityColors = {
+    Critical: 'red',
+    Significant: 'orange',
+    Moderate: 'yellow',
+  };
+  
+  return (
+    <Card>
+      <div className="flex items-start justify-between mb-3">
+        <div>
+          <span className="text-xs font-mono text-gray-400">{point.id}</span>
+          <h4 className="font-semibold text-gray-900">{point.title}</h4>
+        </div>
+        <Badge color={severityColors[point.severity]}>{point.severity}</Badge>
+      </div>
+      
+      <div className="space-y-3 text-sm">
+        <div>
+          <p className="font-medium text-gray-700">Current Approach</p>
+          <p className="text-gray-600">{point.current_approach}</p>
+        </div>
+        
+        <div>
+          <p className="font-medium text-gray-700">Strategic Misfit</p>
+          <p className="text-gray-600">{point.strategic_misfit}</p>
+        </div>
+        
+        {point.evidence?.length > 0 && (
+          <div className="bg-gray-50 rounded-lg p-3">
+            <p className="font-medium text-gray-700 mb-1">Evidence</p>
+            {point.evidence.map((e, i) => (
+              <p key={i} className="text-gray-600">
+                • {e.finding} <span className="text-gray-400">({e.source}, {e.year})</span>
+              </p>
+            ))}
+          </div>
+        )}
+        
+        {point.comparable_case && (
+          <div className="bg-blue-50 rounded-lg p-3">
+            <p className="font-medium text-blue-800 mb-1">Comparable Case</p>
+            <p className="text-blue-700">{point.comparable_case.description}</p>
+            <p className="text-blue-600 text-xs mt-1">Source: {point.comparable_case.source}</p>
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function InnovationCard({ innovation }) {
+  const isH2Plus = innovation.classification === 'H2+';
+  
+  return (
+    <Card className={isH2Plus ? 'ring-2 ring-green-200' : ''}>
+      <div className="flex items-start justify-between mb-3">
+        <div>
+          <span className="text-xs font-mono text-gray-400">{innovation.id}</span>
+          <h4 className="font-semibold text-gray-900">{innovation.title}</h4>
+        </div>
+        <Badge color={isH2Plus ? 'green' : 'yellow'}>{innovation.classification}</Badge>
+      </div>
+      
+      <p className="text-sm text-gray-600 mb-3">{innovation.description || innovation.program_element}</p>
+      
+      <div className="space-y-2 text-sm">
+        <div>
+          <p className="font-medium text-gray-700">Classification Rationale</p>
+          <p className="text-gray-600">{innovation.classification_rationale}</p>
+        </div>
+        
+        {isH2Plus && innovation.transformative_potential && (
+          <div className="bg-green-50 rounded-lg p-3">
+            <p className="font-medium text-green-800">Transformative Potential</p>
+            <p className="text-green-700">{innovation.transformative_potential}</p>
+          </div>
+        )}
+        
+        {!isH2Plus && innovation.upgrade_pathway && (
+          <div className="bg-blue-50 rounded-lg p-3">
+            <p className="font-medium text-blue-800">Upgrade Pathway to H2+</p>
+            <p className="text-blue-700">{innovation.upgrade_pathway}</p>
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function RecommendationCard({ rec }) {
+  const horizon = rec.id?.match(/H(\d)/)?.[1];
+  const horizonColors = { '1': 'orange', '2': 'green', '3': 'purple' };
+  
+  return (
+    <Card>
+      <div className="flex items-start justify-between mb-3">
+        <div>
+          <div className="flex items-center gap-2 mb-1">
+            <span className="text-xs font-mono text-gray-400">{rec.id}</span>
+            <Badge color={horizonColors[horizon] || 'gray'}>H{horizon}</Badge>
+          </div>
+          <h4 className="font-semibold text-gray-900">{rec.title}</h4>
+        </div>
+        {rec.cost_usd > 0 && (
+          <span className="text-lg font-bold text-gray-900">
+            ${(rec.cost_usd / 1000000).toFixed(1)}M
+          </span>
+        )}
+      </div>
+      
+      <div className="space-y-3 text-sm">
+        <div>
+          <p className="font-medium text-gray-700">Action</p>
+          <p className="text-gray-600">{rec.action}</p>
+        </div>
+        
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <p className="font-medium text-gray-700">Timeline</p>
+            <p className="text-gray-600">{rec.timeline}</p>
+          </div>
+          <div>
+            <p className="font-medium text-gray-700">Responsible</p>
+            <p className="text-gray-600">{rec.responsible_party}</p>
+          </div>
+        </div>
+        
+        {rec.success_indicator && (
+          <div className="bg-green-50 rounded-lg p-3">
+            <p className="font-medium text-green-800">Success Indicator</p>
+            <p className="text-green-700">{rec.success_indicator}</p>
+          </div>
+        )}
+        
+        {rec.evidence && (
+          <div className="text-gray-500">
+            <span className="font-medium">Evidence:</span> {rec.evidence.comparable} ({rec.evidence.source})
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function PocketCard({ pocket }) {
+  return (
+    <Card className="bg-gradient-to-br from-purple-50 to-indigo-50 border-purple-200">
+      <span className="text-xs font-mono text-purple-500">{pocket.id}</span>
+      <h4 className="font-semibold text-gray-900">{pocket.name}</h4>
+      <p className="text-sm text-purple-600 mb-2">{pocket.location}</p>
+      
+      <p className="text-sm text-gray-600 mb-3">{pocket.description}</p>
+      
+      <div className="space-y-2 text-sm">
+        <div>
+          <p className="font-medium text-purple-800">H3 Values</p>
+          <p className="text-purple-700">{pocket.h3_values}</p>
+        </div>
+        
+        {pocket.results && (
+          <div className="bg-white/50 rounded-lg p-2">
+            <p className="font-medium text-gray-700">Results</p>
+            <p className="text-gray-600">{pocket.results}</p>
+          </div>
+        )}
+        
+        {pocket.source && (
+          <p className="text-xs text-gray-500">Source: {pocket.source}</p>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function AnalysisResults({ analysis }) {
+  const [activeTab, setActiveTab] = useState('summary');
+  
+  const tabs = [
+    { id: 'summary', label: 'Summary', icon: '📋' },
+    { id: 'h1', label: 'H1: Pressures', icon: '⚠️' },
+    { id: 'h2', label: 'H2: Innovations', icon: '🔄' },
+    { id: 'h3', label: 'H3: Future', icon: '🔮' },
+    { id: 'recs', label: 'Recommendations', icon: '✅' },
+    { id: 'roadmap', label: 'Roadmap', icon: '🗺️' },
+  ];
+  
+  const handleExport = () => {
+    const blob = new Blob([JSON.stringify(analysis, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `three-horizons-${analysis.program_profile?.project_id || 'analysis'}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+  
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="bg-gradient-to-r from-blue-600 to-indigo-600 rounded-2xl p-8 text-white">
+        <div className="flex items-start justify-between">
+          <div>
+            <h1 className="text-2xl font-bold">{analysis.program_profile?.name}</h1>
+            <p className="mt-2 text-blue-100">
+              {analysis.program_profile?.country} • {analysis.program_profile?.sector}
+            </p>
+            <div className="mt-3 flex items-center gap-4 text-sm">
+              <span className="bg-white/20 px-3 py-1 rounded-full">
+                {analysis.program_profile?.project_id}
+              </span>
+              <span className="bg-white/20 px-3 py-1 rounded-full">
+                ${(analysis.program_profile?.financing_amount_usd / 1000000)?.toFixed(0)}M {analysis.program_profile?.financing_instrument}
+              </span>
+            </div>
+          </div>
+          <button
+            onClick={handleExport}
+            className="px-4 py-2 bg-white/20 hover:bg-white/30 rounded-lg font-medium transition-colors"
+          >
+            Export JSON
+          </button>
+        </div>
+      </div>
+      
+      {/* Tabs */}
+      <div className="flex gap-2 overflow-x-auto pb-2">
+        {tabs.map(tab => (
+          <button
+            key={tab.id}
+            onClick={() => setActiveTab(tab.id)}
+            className={`
+              flex items-center gap-2 px-4 py-2 rounded-lg font-medium whitespace-nowrap transition-colors
+              ${activeTab === tab.id 
+                ? 'bg-blue-600 text-white' 
+                : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200'}
+            `}
+          >
+            <span>{tab.icon}</span>
+            <span>{tab.label}</span>
+          </button>
+        ))}
+      </div>
+      
+      {/* Tab Content */}
+      <div className="min-h-[500px]">
+        {activeTab === 'summary' && (
+          <div className="space-y-6">
+            <Card>
+              <h3 className="text-lg font-semibold text-gray-900 mb-3">Strategic Synthesis</h3>
+              <p className="text-gray-700 whitespace-pre-line leading-relaxed">
+                {analysis.executive_summary?.strategic_synthesis}
+              </p>
+            </Card>
+            
+            {analysis.executive_summary?.critical_vulnerabilities?.length > 0 && (
+              <div>
+                <h3 className="text-lg font-semibold text-gray-900 mb-3">Critical Vulnerabilities</h3>
+                <div className="grid gap-3">
+                  {analysis.executive_summary.critical_vulnerabilities.map((v, i) => (
+                    <Card key={i} className="bg-red-50 border-red-200">
+                      <p className="font-medium text-red-800">{v.vulnerability}</p>
+                      <p className="text-sm text-red-600 mt-1">{v.evidence}</p>
+                    </Card>
+                  ))}
+                </div>
+              </div>
+            )}
+            
+            {analysis.executive_summary?.priority_actions?.length > 0 && (
+              <div>
+                <h3 className="text-lg font-semibold text-gray-900 mb-3">Priority Actions</h3>
+                <div className="grid gap-3">
+                  {analysis.executive_summary.priority_actions.map((a, i) => (
+                    <Card key={i} className="bg-blue-50 border-blue-200">
+                      <div className="flex items-start justify-between">
+                        <p className="font-medium text-blue-800">{a.action}</p>
+                        {a.cost_usd > 0 && (
+                          <span className="text-blue-600 font-semibold">
+                            ${(a.cost_usd / 1000000).toFixed(1)}M
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-sm text-blue-600 mt-1">{a.rationale}</p>
+                    </Card>
+                  ))}
+                </div>
+              </div>
+            )}
+            
+            <Accordion title="Program Components" badge={analysis.scope_analysis?.components?.length}>
+              <div className="space-y-3">
+                {analysis.scope_analysis?.components?.map((c, i) => (
+                  <div key={i} className="bg-gray-50 rounded-lg p-3">
+                    <div className="flex items-center justify-between">
+                      <h4 className="font-medium text-gray-900">{c.name}</h4>
+                      {c.allocation_usd > 0 && (
+                        <span className="text-gray-600">${(c.allocation_usd / 1000000).toFixed(1)}M</span>
+                      )}
+                    </div>
+                    <p className="text-sm text-gray-600 mt-1">{c.description}</p>
+                  </div>
+                ))}
+              </div>
+            </Accordion>
+            
+            <Accordion title="Exclusions & Assumptions">
+              <div className="space-y-4">
+                {analysis.scope_analysis?.exclusions?.length > 0 && (
+                  <div>
+                    <h4 className="font-medium text-gray-700 mb-2">Exclusions</h4>
+                    {analysis.scope_analysis.exclusions.map((e, i) => (
+                      <div key={i} className="bg-yellow-50 rounded-lg p-3 mb-2">
+                        <p className="font-medium text-yellow-800">{e.item}</p>
+                        <p className="text-sm text-yellow-700">{e.rationale || e.strategic_risk}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                
+                {analysis.scope_analysis?.assumptions?.length > 0 && (
+                  <div>
+                    <h4 className="font-medium text-gray-700 mb-2">Assumptions</h4>
+                    {analysis.scope_analysis.assumptions.map((a, i) => (
+                      <div key={i} className="bg-gray-50 rounded-lg p-3 mb-2">
+                        <p className="text-gray-700">{a.assumption || a}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </Accordion>
+          </div>
+        )}
+        
+        {activeTab === 'h1' && (
+          <div className="space-y-6">
+            <Card>
+              <h3 className="text-lg font-semibold text-gray-900 mb-2">
+                Horizon 1: Current System Under Pressure
+              </h3>
+              <p className="text-gray-700">{analysis.h1_analysis?.overall_assessment}</p>
+            </Card>
+            
+            <div className="grid gap-4 md:grid-cols-2">
+              {analysis.h1_analysis?.pressure_points?.map((point, i) => (
+                <PressurePointCard key={i} point={point} />
+              ))}
+            </div>
+          </div>
+        )}
+        
+        {activeTab === 'h2' && (
+          <div className="space-y-6">
+            <Card>
+              <h3 className="text-lg font-semibold text-gray-900 mb-2">
+                Horizon 2: Innovation and Transition
+              </h3>
+              <p className="text-gray-700">{analysis.h2_analysis?.overall_assessment}</p>
+            </Card>
+            
+            {analysis.h2_analysis?.program_innovations?.length > 0 && (
+              <Accordion 
+                title="Transformative Innovations (H2+)" 
+                badge={analysis.h2_analysis.program_innovations.length}
+                defaultOpen
+              >
+                <div className="grid gap-4 md:grid-cols-2">
+                  {analysis.h2_analysis.program_innovations.map((inn, i) => (
+                    <InnovationCard key={i} innovation={inn} />
+                  ))}
+                </div>
+              </Accordion>
+            )}
+            
+            {analysis.h2_analysis?.h2_minus_innovations?.length > 0 && (
+              <Accordion 
+                title="Preservative Innovations (H2-)" 
+                badge={analysis.h2_analysis.h2_minus_innovations.length}
+              >
+                <div className="grid gap-4 md:grid-cols-2">
+                  {analysis.h2_analysis.h2_minus_innovations.map((inn, i) => (
+                    <InnovationCard key={i} innovation={inn} />
+                  ))}
+                </div>
+              </Accordion>
+            )}
+            
+            {analysis.h2_analysis?.missing_innovations?.length > 0 && (
+              <Accordion 
+                title="Missing Innovations" 
+                badge={analysis.h2_analysis.missing_innovations.length}
+              >
+                <div className="space-y-3">
+                  {analysis.h2_analysis.missing_innovations.map((inn, i) => (
+                    <Card key={i} className="bg-orange-50 border-orange-200">
+                      <div className="flex items-start justify-between">
+                        <div>
+                          <span className="text-xs font-mono text-orange-500">{inn.id}</span>
+                          <h4 className="font-semibold text-gray-900">{inn.title}</h4>
+                        </div>
+                        {inn.integration_cost_usd > 0 && (
+                          <span className="text-orange-700 font-semibold">
+                            Est. ${(inn.integration_cost_usd / 1000000).toFixed(1)}M
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-sm text-gray-600 mt-2">{inn.description}</p>
+                      <p className="text-sm text-orange-700 mt-2">{inn.relevance}</p>
+                      {inn.where_implemented && (
+                        <p className="text-xs text-gray-500 mt-2">
+                          Implemented: {inn.where_implemented}
+                        </p>
+                      )}
+                    </Card>
+                  ))}
+                </div>
+              </Accordion>
+            )}
+          </div>
+        )}
+        
+        {activeTab === 'h3' && (
+          <div className="space-y-6">
+            <Card className="bg-gradient-to-br from-purple-50 to-indigo-50 border-purple-200">
+              <h3 className="text-lg font-semibold text-purple-900 mb-3">2040-2050 Vision</h3>
+              <p className="text-gray-700 whitespace-pre-line leading-relaxed">
+                {analysis.h3_analysis?.vision_narrative}
+              </p>
+              
+              {analysis.h3_analysis?.key_characteristics?.length > 0 && (
+                <div className="mt-4 pt-4 border-t border-purple-200">
+                  <p className="font-medium text-purple-800 mb-2">Key Characteristics</p>
+                  <ul className="space-y-1">
+                    {analysis.h3_analysis.key_characteristics.map((c, i) => (
+                      <li key={i} className="text-purple-700">• {c}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </Card>
+            
+            {analysis.h3_analysis?.pockets_of_future?.length > 0 && (
+              <Accordion 
+                title="Pockets of the Future" 
+                badge={analysis.h3_analysis.pockets_of_future.length}
+                defaultOpen
+              >
+                <div className="grid gap-4 md:grid-cols-2">
+                  {analysis.h3_analysis.pockets_of_future.map((pocket, i) => (
+                    <PocketCard key={i} pocket={pocket} />
+                  ))}
+                </div>
+              </Accordion>
+            )}
+            
+            {analysis.h3_analysis?.positioning_opportunities?.length > 0 && (
+              <Accordion title="Positioning Opportunities">
+                <div className="space-y-3">
+                  {analysis.h3_analysis.positioning_opportunities.map((opp, i) => (
+                    <Card key={i}>
+                      <div className="flex items-center gap-2 mb-2">
+                        <Badge color="purple">{opp.type}</Badge>
+                        <h4 className="font-semibold text-gray-900">{opp.title}</h4>
+                      </div>
+                      <p className="text-sm text-gray-600">{opp.description}</p>
+                      <p className="text-sm text-purple-600 mt-2">{opp.action_required}</p>
+                    </Card>
+                  ))}
+                </div>
+              </Accordion>
+            )}
+            
+            {analysis.h3_analysis?.capabilities_for_h3?.length > 0 && (
+              <Accordion title="Capabilities Required">
+                <div className="space-y-3">
+                  {analysis.h3_analysis.capabilities_for_h3.map((cap, i) => (
+                    <Card key={i} className="bg-gray-50">
+                      <h4 className="font-medium text-gray-900">{cap.capability}</h4>
+                      <div className="grid grid-cols-2 gap-4 mt-2 text-sm">
+                        <div>
+                          <p className="text-gray-500">Current Gap</p>
+                          <p className="text-gray-700">{cap.current_gap}</p>
+                        </div>
+                        <div>
+                          <p className="text-gray-500">Development Pathway</p>
+                          <p className="text-gray-700">{cap.development_pathway}</p>
+                        </div>
+                      </div>
+                    </Card>
+                  ))}
+                </div>
+              </Accordion>
+            )}
+          </div>
+        )}
+        
+        {activeTab === 'recs' && (
+          <div className="space-y-6">
+            {analysis.recommendations?.h1_recommendations?.length > 0 && (
+              <Accordion 
+                title="H1: Defend & Extend" 
+                badge={analysis.recommendations.h1_recommendations.length}
+                defaultOpen
+              >
+                <div className="grid gap-4">
+                  {analysis.recommendations.h1_recommendations.map((rec, i) => (
+                    <RecommendationCard key={i} rec={rec} />
+                  ))}
+                </div>
+              </Accordion>
+            )}
+            
+            {analysis.recommendations?.h2_recommendations?.length > 0 && (
+              <Accordion 
+                title="H2: Transform" 
+                badge={analysis.recommendations.h2_recommendations.length}
+                defaultOpen
+              >
+                <div className="grid gap-4">
+                  {analysis.recommendations.h2_recommendations.map((rec, i) => (
+                    <RecommendationCard key={i} rec={rec} />
+                  ))}
+                </div>
+              </Accordion>
+            )}
+            
+            {analysis.recommendations?.h3_recommendations?.length > 0 && (
+              <Accordion 
+                title="H3: Position for Future" 
+                badge={analysis.recommendations.h3_recommendations.length}
+                defaultOpen
+              >
+                <div className="grid gap-4">
+                  {analysis.recommendations.h3_recommendations.map((rec, i) => (
+                    <RecommendationCard key={i} rec={rec} />
+                  ))}
+                </div>
+              </Accordion>
+            )}
+          </div>
+        )}
+        
+        {activeTab === 'roadmap' && (
+          <div className="space-y-6">
+            {analysis.implementation_roadmap?.resource_allocation && (
+              <Card>
+                <h3 className="text-lg font-semibold text-gray-900 mb-4">Resource Allocation</h3>
+                <div className="grid grid-cols-3 gap-4">
+                  <div className="text-center p-4 bg-orange-50 rounded-xl">
+                    <p className="text-3xl font-bold text-orange-600">
+                      {analysis.implementation_roadmap.resource_allocation.h1_percentage || 0}%
+                    </p>
+                    <p className="text-orange-800 font-medium">H1: Defend</p>
+                    <p className="text-sm text-orange-600">
+                      ${((analysis.implementation_roadmap.resource_allocation.h1_total_usd || 0) / 1000000).toFixed(1)}M
+                    </p>
+                  </div>
+                  <div className="text-center p-4 bg-green-50 rounded-xl">
+                    <p className="text-3xl font-bold text-green-600">
+                      {analysis.implementation_roadmap.resource_allocation.h2_percentage || 0}%
+                    </p>
+                    <p className="text-green-800 font-medium">H2: Transform</p>
+                    <p className="text-sm text-green-600">
+                      ${((analysis.implementation_roadmap.resource_allocation.h2_total_usd || 0) / 1000000).toFixed(1)}M
+                    </p>
+                  </div>
+                  <div className="text-center p-4 bg-purple-50 rounded-xl">
+                    <p className="text-3xl font-bold text-purple-600">
+                      {analysis.implementation_roadmap.resource_allocation.h3_percentage || 0}%
+                    </p>
+                    <p className="text-purple-800 font-medium">H3: Position</p>
+                    <p className="text-sm text-purple-600">
+                      ${((analysis.implementation_roadmap.resource_allocation.h3_total_usd || 0) / 1000000).toFixed(1)}M
+                    </p>
+                  </div>
+                </div>
+                {analysis.implementation_roadmap.resource_allocation.alignment_note && (
+                  <p className="mt-4 text-sm text-gray-600">
+                    {analysis.implementation_roadmap.resource_allocation.alignment_note}
+                  </p>
+                )}
+              </Card>
+            )}
+            
+            <Card>
+              <h3 className="text-lg font-semibold text-gray-900 mb-4">Sequencing</h3>
+              <div className="space-y-4">
+                {analysis.implementation_roadmap?.sequencing?.year_1_2?.length > 0 && (
+                  <div>
+                    <h4 className="font-medium text-gray-700 mb-2">Year 1-2: Foundation</h4>
+                    <div className="space-y-2">
+                      {analysis.implementation_roadmap.sequencing.year_1_2.map((item, i) => (
+                        <div key={i} className="flex items-center justify-between bg-gray-50 rounded-lg p-3">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-mono text-gray-400">{item.id}</span>
+                            <span className="text-gray-700">{item.title}</span>
+                          </div>
+                          <span className="text-xs text-gray-500">{item.rationale}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                
+                {analysis.implementation_roadmap?.sequencing?.year_2_4?.length > 0 && (
+                  <div>
+                    <h4 className="font-medium text-gray-700 mb-2">Year 2-4: Scale</h4>
+                    <div className="space-y-2">
+                      {analysis.implementation_roadmap.sequencing.year_2_4.map((item, i) => (
+                        <div key={i} className="flex items-center justify-between bg-gray-50 rounded-lg p-3">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-mono text-gray-400">{item.id}</span>
+                            <span className="text-gray-700">{item.title}</span>
+                          </div>
+                          <span className="text-xs text-gray-500">{item.rationale}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                
+                {analysis.implementation_roadmap?.sequencing?.year_4_plus?.length > 0 && (
+                  <div>
+                    <h4 className="font-medium text-gray-700 mb-2">Year 4+: Consolidate</h4>
+                    <div className="space-y-2">
+                      {analysis.implementation_roadmap.sequencing.year_4_plus.map((item, i) => (
+                        <div key={i} className="flex items-center justify-between bg-gray-50 rounded-lg p-3">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-mono text-gray-400">{item.id}</span>
+                            <span className="text-gray-700">{item.title}</span>
+                          </div>
+                          <span className="text-xs text-gray-500">{item.rationale}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </Card>
+            
+            {analysis.implementation_roadmap?.summary_table?.length > 0 && (
+              <Accordion title="Full Recommendation Table">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="bg-gray-50">
+                        <th className="px-3 py-2 text-left font-medium">ID</th>
+                        <th className="px-3 py-2 text-left font-medium">Title</th>
+                        <th className="px-3 py-2 text-left font-medium">Horizon</th>
+                        <th className="px-3 py-2 text-left font-medium">Timeline</th>
+                        <th className="px-3 py-2 text-right font-medium">Cost</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-200">
+                      {analysis.implementation_roadmap.summary_table.map((row, i) => (
+                        <tr key={i} className="hover:bg-gray-50">
+                          <td className="px-3 py-2 font-mono text-gray-500">{row.id}</td>
+                          <td className="px-3 py-2 text-gray-900">{row.title}</td>
+                          <td className="px-3 py-2">
+                            <Badge color={row.horizon === 'H1' ? 'orange' : row.horizon === 'H2' ? 'green' : 'purple'}>
+                              {row.horizon}
+                            </Badge>
+                          </td>
+                          <td className="px-3 py-2 text-gray-600">{row.timeline}</td>
+                          <td className="px-3 py-2 text-right text-gray-900">
+                            ${((row.cost_usd || 0) / 1000000).toFixed(1)}M
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </Accordion>
+            )}
+          </div>
+        )}
+      </div>
+      
+      {/* Conclusion */}
+      {analysis.conclusion && (
+        <Card className="bg-gray-50">
+          <h3 className="text-lg font-semibold text-gray-900 mb-3">Conclusion</h3>
+          
+          {analysis.conclusion.strategic_imperative && (
+            <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-4">
+              <p className="font-medium text-blue-800">Strategic Imperative</p>
+              <p className="text-blue-700">{analysis.conclusion.strategic_imperative}</p>
+            </div>
+          )}
+          
+          {analysis.conclusion.next_steps?.length > 0 && (
+            <div>
+              <p className="font-medium text-gray-700 mb-2">Immediate Next Steps</p>
+              <ol className="list-decimal list-inside space-y-1">
+                {analysis.conclusion.next_steps.map((step, i) => (
+                  <li key={i} className="text-gray-600">{step}</li>
+                ))}
+              </ol>
+            </div>
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}
+
+// =============================================================================
+// MAIN APP
+// =============================================================================
+
+export default function App() {
+  const [file, setFile] = useState(null);
+  const [documentText, setDocumentText] = useState('');
+  const [phase, setPhase] = useState(0);
+  const [status, setStatus] = useState('idle');
+  const [progress, setProgress] = useState('');
+  const [error, setError] = useState(null);
+  const [analysis, setAnalysis] = useState(null);
+  
+  // Settings State
+  const [showSettings, setShowSettings] = useState(false);
+  const [apiKey, setApiKey] = useState(localStorage.getItem('gemini_api_key') || '');
+  const [prompts, setPrompts] = useState(() => {
+    const saved = localStorage.getItem('gemini_prompts');
+    return saved ? JSON.parse(saved) : DEFAULT_PROMPTS;
+  });
+
+  // Save settings to local storage when changed
+  useEffect(() => {
+    localStorage.setItem('gemini_api_key', apiKey);
+  }, [apiKey]);
+
+  useEffect(() => {
+    localStorage.setItem('gemini_prompts', JSON.stringify(prompts));
+  }, [prompts]);
+
+  const handleResetPrompts = () => {
+    if (confirm('Are you sure you want to reset all prompts to default?')) {
+      setPrompts(DEFAULT_PROMPTS);
+    }
+  };
+  
+  const handleFileSelect = useCallback(async (selectedFile) => {
+    if (!apiKey) {
+      setError('Please set your Gemini API key in Settings.');
+      setShowSettings(true);
+      return;
+    }
+    
+    setFile(selectedFile);
+    setStatus('extracting');
+    setProgress('Extracting text from PDF...');
+    setError(null);
+    setAnalysis(null);
+    setPhase(0);
+    
+    try {
+      const text = await extractTextFromPDF(selectedFile);
+      setDocumentText(text);
+      
+      setStatus('analyzing');
+      const result = await runMultiPhaseAnalysis(text, { apiKey, prompts }, (msg) => {
+        setProgress(msg);
+        const phaseMatch = msg.match(/Phase (\d)/);
+        if (phaseMatch) setPhase(parseInt(phaseMatch[1]));
+      });
+      
+      setAnalysis(result);
+      setStatus('complete');
+    } catch (err) {
+      console.error('Analysis error:', err);
+      setError(err.message);
+      setStatus('error');
+    }
+  }, [apiKey, prompts]);
+  
+  const handleReset = useCallback(() => {
+    setFile(null);
+    setDocumentText('');
+    setPhase(0);
+    setStatus('idle');
+    setProgress('');
+    setError(null);
+    setAnalysis(null);
+  }, []);
+  
+  const handleRetry = useCallback(() => {
+    if (documentText) {
+      setStatus('analyzing');
+      setError(null);
+      setPhase(0);
+      
+      runMultiPhaseAnalysis(documentText, { apiKey, prompts }, (msg) => {
+        setProgress(msg);
+        const phaseMatch = msg.match(/Phase (\d)/);
+        if (phaseMatch) setPhase(parseInt(phaseMatch[1]));
+      })
+        .then(result => {
+          setAnalysis(result);
+          setStatus('complete');
+        })
+        .catch(err => {
+          setError(err.message);
+          setStatus('error');
+        });
+    }
+  }, [documentText, apiKey, prompts]);
+  
+  return (
+    <div className="min-h-screen bg-gray-100">
+      <header className="bg-white shadow-sm sticky top-0 z-10">
+        <div className="max-w-6xl mx-auto px-4 py-4 flex items-center justify-between">
+          <div>
+            <h1 className="text-xl font-bold text-gray-900">Three Horizons Strategic Foresight</h1>
+            <p className="text-sm text-gray-500">Evidence-grounded analysis powered by Gemini</p>
+          </div>
+          <div className="flex items-center gap-3">
+            {status !== 'idle' && (
+              <button
+                onClick={handleReset}
+                className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
+              >
+                New Analysis
+              </button>
+            )}
+            <button
+              onClick={() => setShowSettings(true)}
+              className="p-2 text-gray-500 hover:text-gray-700 hover:bg-gray-100 rounded-lg transition-colors"
+              title="Settings"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </header>
+      
+      <main className="max-w-6xl mx-auto px-4 py-8">
+        {status === 'idle' && (
+          <div className="max-w-5xl mx-auto space-y-8">
+            <div className="grid md:grid-cols-2 gap-8 items-start">
+              <ThreeHorizonsGraph />
+              
+              <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 text-gray-700 space-y-4 h-full flex flex-col justify-center">
+                <p className="font-medium text-gray-900 text-lg mb-2">
+                  The Three Horizons framework reveals how systems transform over time.
+                </p>
+                <ul className="space-y-4 text-sm leading-relaxed">
+                  <li className="flex gap-3">
+                    <span className="flex-shrink-0 w-2 h-2 mt-2 rounded-full bg-red-600"></span>
+                    <span>
+                      <strong className="text-red-700 block mb-1">Horizon 1</strong>
+                      Represents today's dominant approaches facing growing pressures and losing fit with changing conditions.
+                    </span>
+                  </li>
+                  <li className="flex gap-3">
+                    <span className="flex-shrink-0 w-2 h-2 mt-2 rounded-full bg-blue-600"></span>
+                    <span>
+                      <strong className="text-blue-700 block mb-1">Horizon 2</strong>
+                      Captures emerging innovations—some preserving the status quo (H2-), others genuinely disruptive (H2+) that bridge to the future.
+                    </span>
+                  </li>
+                  <li className="flex gap-3">
+                    <span className="flex-shrink-0 w-2 h-2 mt-2 rounded-full bg-green-600"></span>
+                    <span>
+                      <strong className="text-green-700 block mb-1">Horizon 3</strong>
+                      Envisions the transformed future system operating on entirely different values and logic.
+                    </span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+
+            <FileUpload onFileSelect={handleFileSelect} disabled={false} />
+            
+            {!apiKey && (
+              <Card className="bg-yellow-50 border-yellow-300">
+                <div className="flex items-start justify-between">
+                  <div>
+                    <h3 className="font-semibold text-yellow-800 mb-2">⚠️ API Key Required</h3>
+                    <p className="text-sm text-yellow-700">
+                      You need a Gemini API key to run this analysis.
+                      Get a free key at{' '}
+                      <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener" className="underline">
+                        Google AI Studio
+                      </a>.
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setShowSettings(true)}
+                    className="px-4 py-2 bg-yellow-100 hover:bg-yellow-200 text-yellow-800 rounded-lg text-sm font-medium transition-colors"
+                  >
+                    Enter Key
+                  </button>
+                </div>
+              </Card>
+            )}
+          </div>
+        )}
+        
+        {(status === 'extracting' || status === 'analyzing') && (
+          <div className="max-w-2xl mx-auto space-y-6">
+            {file && (
+              <Card className="flex items-center gap-4">
+                <div className="text-4xl">📄</div>
+                <div>
+                  <p className="font-medium text-gray-900">{file.name}</p>
+                  <p className="text-sm text-gray-500">{(file.size / 1024 / 1024).toFixed(2)} MB</p>
+                </div>
+              </Card>
+            )}
+            
+            <ProgressBar 
+              phase={phase} 
+              total={6} 
+              message={progress} 
+            />
+            
+            <p className="text-center text-sm text-gray-500">
+              The analysis searches for real evidence, so each phase may take 30-60 seconds.
+            </p>
+          </div>
+        )}
+        
+        {status === 'error' && (
+          <div className="max-w-2xl mx-auto space-y-4">
+            <Card className="bg-red-50 border-red-200">
+              <div className="flex items-start gap-3">
+                <span className="text-2xl">❌</span>
+                <div>
+                  <h3 className="font-semibold text-red-800">Analysis Failed</h3>
+                  <p className="text-sm text-red-600 mt-1">{error}</p>
+                  {documentText && (
+                    <button
+                      onClick={handleRetry}
+                      className="mt-3 text-sm font-medium text-red-600 hover:text-red-500"
+                    >
+                      Try again →
+                    </button>
+                  )}
+                </div>
+              </div>
+            </Card>
+            <button
+              onClick={handleReset}
+              className="w-full px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
+            >
+              Start Over
+            </button>
+          </div>
+        )}
+        
+        {status === 'complete' && analysis && (
+          <AnalysisResults analysis={analysis} />
+        )}
+      </main>
+      
+      <SettingsModal 
+        isOpen={showSettings} 
+        onClose={() => setShowSettings(false)}
+        apiKey={apiKey}
+        setApiKey={setApiKey}
+        prompts={prompts}
+        setPrompts={setPrompts}
+        onResetPrompts={handleResetPrompts}
+      />
+      
+      <footer className="bg-white border-t border-gray-200 mt-12">
+        <div className="max-w-6xl mx-auto px-4 py-4">
+          <p className="text-sm text-gray-500 text-center">
+            Three Horizons Strategic Foresight • Gemini 2.5 Flash with Google Search
+          </p>
+        </div>
+      </footer>
+    </div>
+  );
+}
