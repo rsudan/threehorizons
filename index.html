@@ -126,16 +126,6 @@
                         World Bank PAD, PforR Program Paper, or similar document
                     </p>
                 </div>
-
-                <div id="api-warning" class="hidden bg-yellow-50 border border-yellow-300 rounded-xl p-4 flex items-center justify-between">
-                    <div>
-                        <h3 class="font-semibold text-yellow-800 mb-1">⚠️ API Key Required</h3>
-                        <p class="text-sm text-yellow-700">You need a Gemini API key to run this analysis.</p>
-                    </div>
-                    <button onclick="openSettings()" class="px-4 py-2 bg-yellow-100 hover:bg-yellow-200 text-yellow-800 rounded-lg text-sm font-medium transition-colors">
-                        Enter Key
-                    </button>
-                </div>
             </div>
         </div>
 
@@ -324,7 +314,6 @@
             viewResults: document.getElementById('view-results'),
             dropZone: document.getElementById('drop-zone'),
             fileInput: document.getElementById('file-input'),
-            apiWarning: document.getElementById('api-warning'),
             settingsModal: document.getElementById('settings-modal'),
             apiKeyInput: document.getElementById('input-api-key'),
             promptSelect: document.getElementById('prompt-select'),
@@ -340,9 +329,6 @@
 
         // --- INITIALIZATION ---
         function init() {
-            // Check API Key
-            updateAPIWarning();
-            
             // File Inputs
             els.dropZone.addEventListener('click', () => !appState.file && els.fileInput.click());
             els.dropZone.addEventListener('dragover', (e) => { e.preventDefault(); els.dropZone.classList.add('border-blue-500', 'bg-blue-50'); });
@@ -390,18 +376,6 @@
                 els.viewResults.classList.remove('hidden');
                 els.btnReset.classList.remove('hidden');
                 renderResults();
-            }
-
-            updateAPIWarning();
-        }
-
-        function updateAPIWarning() {
-            if (!appState.apiKey) {
-                els.apiWarning.classList.remove('hidden');
-                els.dropZone.classList.add('opacity-50', 'pointer-events-none');
-            } else {
-                els.apiWarning.classList.add('hidden');
-                els.dropZone.classList.remove('opacity-50', 'pointer-events-none');
             }
         }
 
@@ -897,3 +871,5 @@
         // Run
         init();
     </script>
+</body>
+</html>
