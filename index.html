@@ -298,7 +298,8 @@
         let appState = {
             status: 'idle', // idle, extracting, analyzing, complete, error
             apiKey: localStorage.getItem('gemini_api_key') || '',
-            prompts: JSON.parse(localStorage.getItem('gemini_prompts')) || DEFAULT_PROMPTS,
+            // Initialize prompts by merging default prompts with any stored user prompts
+            prompts: { ...DEFAULT_PROMPTS, ...JSON.parse(localStorage.getItem('gemini_prompts') || '{}') },
             file: null,
             analysisResult: null,
             progressMessage: '',
@@ -336,13 +337,34 @@
             els.dropZone.addEventListener('drop', handleDrop);
             els.fileInput.addEventListener('change', handleFileSelect);
 
-            // Populates Prompt Select
-            Object.keys(DEFAULT_PROMPTS).forEach(key => {
-                const opt = document.createElement('option');
-                opt.value = key;
-                opt.textContent = key.replace('_', ' ');
-                els.promptSelect.appendChild(opt);
-            });
+            // Populates Prompt Select with Categories (FIXED)
+            els.promptSelect.innerHTML = ''; // Clear existing options
+            
+            const categories = {
+                "Data Extraction": ["EXTRACTION"],
+                "Horizon Analysis": ["H1_ANALYSIS", "H2_ANALYSIS", "H3_ANALYSIS"],
+                "Synthesis & Output": ["RECOMMENDATIONS", "SYNTHESIS"]
+            };
+
+            for (const [categoryName, keys] of Object.entries(categories)) {
+                const group = document.createElement('optgroup');
+                group.label = categoryName;
+                
+                keys.forEach(key => {
+                    if (DEFAULT_PROMPTS[key]) {
+                        const opt = document.createElement('option');
+                        opt.value = key;
+                        opt.textContent = key.replace(/_/g, ' '); // Format H1_ANALYSIS -> H1 ANALYSIS
+                        group.appendChild(opt);
+                    }
+                });
+                
+                if (group.children.length > 0) {
+                    els.promptSelect.appendChild(group);
+                }
+            }
+            
+            // Ensure editor loads initial value
             loadPromptToEditor();
 
             // Set up Reset Button
